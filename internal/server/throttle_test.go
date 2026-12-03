@@ -31,11 +31,14 @@ func probe(addr string, start time.Time) probeResult {
 	return probeResult{response: string(got), arrived: time.Since(start), err: err}
 }
 
-// sendProbeRequest writes one plain request head, the way an RTT probe
-// does.
+// sendProbeRequest writes one plain request head and finishes its send,
+// the way a one-sample-per-connection RTT probe does: the sample's
+// connection ends after its single roundtrip.
 func sendProbeRequest(c net.Conn) error {
-	_, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
-	return err
+	if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n"); err != nil {
+		return err
+	}
+	return c.(*net.TCPConn).CloseWrite()
 }
 
 // runProbes dials n connections concurrently and returns what each

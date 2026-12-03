@@ -1,6 +1,7 @@
-// Package server answers every accepted connection with one fixed 204
-// Response and then closes it. Requests are drained and discarded, never
-// parsed (ADR-0001).
+// Package server answers every request on an accepted connection with
+// one fixed 204 Response. Requests are scanned for framing cues and
+// discarded, never parsed (ADR-0001); a connection persists across
+// unambiguous requests and closes otherwise (ADR-0002).
 package server
 
 import (
@@ -19,17 +20,19 @@ import (
 var response204 = []byte("HTTP/1.1 204 No Content\r\n\r\n")
 
 // requestTerminator marks the end of a request head. The stream is never
-// parsed; draining only scans for these bytes.
+// parsed; scanning only looks for these bytes.
 var requestTerminator = []byte("\r\n\r\n")
 
-// drainCap bounds how many client bytes are read and discarded per
-// connection before responding anyway.
+// drainCap bounds how many client bytes are accumulated for one request
+// before answering anyway.
 const drainCap = 8 << 10
 
-// Serve accepts connections on l and answers each one with a single 204
-// Response followed by a close. It serves until ctx is cancelled or Accept
-// fails; on cancellation Serve closes l and returns nil. A Throttle
-// carried by ctx throttles the responses (see throttle.InContext).
+// Serve accepts connections on l and answers every request on each with
+// one 204 Response. A connection persists across requests while framing
+// stays unambiguous and closes otherwise (ADR-0002). It serves until
+// ctx is cancelled or Accept fails; on cancellation Serve closes l and
+// returns nil. A Throttle carried by ctx throttles the responses (see
+// throttle.InContext).
 func Serve(ctx context.Context, l net.Listener) error {
 	th := throttle.FromContext(ctx)
 	served := make(chan struct{})
@@ -53,34 +56,98 @@ func Serve(ctx context.Context, l net.Listener) error {
 	}
 }
 
-// serveConn drains the client's bytes, then writes the 204 Response
-// inside the throttle's slot — throttling delays the write, never drops
-// it, and the next slot opens after this emission actually happened.
+// serveConn runs the per-request cycle on c: read one request's bytes —
+// never parsing — write the 204 Response inside the throttle's slot,
+// then hold the connection for the next request or close it. Each
+// request is answered exactly once, in order; a connection whose input
+// ends with no request in flight closes silently, so a 204 Response
+// never exists without a request.
 func serveConn(c net.Conn, th *throttle.Throttle) {
 	defer c.Close()
-	drain(c)
-	th.Do(func() error {
+	var carry []byte
+	for answered := false; ; {
+		head, rest, end := readRequest(c, carry)
+		carry = rest
+		if len(head) == 0 && answered {
+			return // input ended between requests: nothing asked, nothing sent
+		}
+		// The empty first input — the client connects and finishes its
+		// send — is still a probe's request and gets the connection's one
+		// 204 Response.
+		if err := respond(c, th); err != nil {
+			return
+		}
+		answered = true
+		if len(head) == 0 || end != endTerminator || hasIndicators(head) {
+			return // ambiguous framing: answer once, then close
+		}
+	}
+}
+
+// respond writes the 204 Response inside the throttle's slot —
+// throttling delays the write, never drops it, and the next slot opens
+// after this emission actually happened.
+func respond(c net.Conn, th *throttle.Throttle) error {
+	return th.Do(func() error {
 		_, err := c.Write(response204)
 		return err
 	})
 }
 
-// drain reads and discards client bytes — never parsing — until the
-// request terminator, the byte cap, or EOF. A client that holds its
-// write side open without a terminator waits here.
-func drain(c net.Conn) {
+// requestEnd says how a request's bytes ended.
+type requestEnd int
+
+const (
+	endTerminator requestEnd = iota // the head ended cleanly at the request terminator
+	endInput                        // end of input or the byte cap cut the request short
+)
+
+// readRequest accumulates exactly one request's bytes from carry and c —
+// never parsing — until the request terminator, the byte cap, or end of
+// input. It returns the request's bytes, the bytes read past the
+// terminator (the next request's start), and how the request ended.
+func readRequest(c net.Conn, carry []byte) (head, rest []byte, end requestEnd) {
 	buf := make([]byte, 1024)
-	var drained []byte
-	for len(drained) < drainCap {
-		n, err := c.Read(buf)
-		if n > 0 {
-			drained = append(drained, buf[:n]...)
-			if bytes.Contains(drained, requestTerminator) {
-				return
-			}
+	acc := carry
+	for {
+		if h, r, ok := splitAtTerminator(acc); ok {
+			return h, r, endTerminator
 		}
+		if len(acc) >= drainCap {
+			return acc, nil, endInput
+		}
+		n, err := c.Read(buf)
+		acc = append(acc, buf[:n]...)
 		if err != nil {
-			return
+			if n == 0 {
+				return acc, nil, endInput
+			}
+			continue // a final read can carry the terminator along with end of input
 		}
 	}
+}
+
+// splitAtTerminator cuts acc at the first request terminator.
+func splitAtTerminator(acc []byte) (head, rest []byte, ok bool) {
+	i := bytes.Index(acc, requestTerminator)
+	if i < 0 {
+		return acc, nil, false
+	}
+	end := i + len(requestTerminator)
+	return acc[:end], acc[end:], true
+}
+
+// hasIndicators reports whether a request head carries a body indicator
+// (Content-Length, Transfer-Encoding) or asks for a close (Connection:
+// close). The head is never parsed: this is a case-insensitive token
+// scan over the raw bytes, spaces ignored. The scan errs toward
+// ambiguity — a false match only costs persistence (the connection
+// closes after its 204), it can never desynchronize pairing.
+func hasIndicators(head []byte) bool {
+	folded := bytes.ToLower(head)
+	folded = bytes.ReplaceAll(folded, []byte(" "), nil)
+	folded = bytes.ReplaceAll(folded, []byte("\t"), nil)
+	return bytes.Contains(folded, []byte("content-length")) ||
+		bytes.Contains(folded, []byte("transfer-encoding")) ||
+		bytes.Contains(folded, []byte("connection:close"))
 }

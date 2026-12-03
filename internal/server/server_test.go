@@ -53,15 +53,22 @@ func startServerWithThrottle(t *testing.T, th *throttle.Throttle) string {
 	return l.Addr().String()
 }
 
-// roundTrip performs one request→response roundtrip on the open raw
-// connection c: it writes the request via send, then reads exactly one
-// response — the 204 Response, whose fixed length is known — without
-// waiting for a close. The connection stays open and reusable for
-// follow-up requests.
-func roundTrip(c net.Conn, timeout time.Duration, send func(net.Conn) error) (string, error) {
-	if err := send(c); err != nil {
-		return "", fmt.Errorf("write: %w", err)
+// mustDial opens a raw client connection to addr and closes it when the
+// test ends.
+func mustDial(t *testing.T, addr string) net.Conn {
+	t.Helper()
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
 	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+// readResponse reads exactly one response — the 204 Response, whose
+// fixed length is known — without waiting for a close, leaving the
+// connection open for follow-up requests.
+func readResponse(c net.Conn, timeout time.Duration) (string, error) {
 	if err := c.SetReadDeadline(time.Now().Add(timeout)); err != nil {
 		return "", fmt.Errorf("set read deadline: %w", err)
 	}
@@ -70,6 +77,16 @@ func roundTrip(c net.Conn, timeout time.Duration, send func(net.Conn) error) (st
 		return "", fmt.Errorf("read response: %w", err)
 	}
 	return string(buf), nil
+}
+
+// roundTrip performs one request→response roundtrip on the open raw
+// connection c: it writes the request via send, then reads exactly one
+// response, leaving the connection reusable for follow-up requests.
+func roundTrip(c net.Conn, timeout time.Duration, send func(net.Conn) error) (string, error) {
+	if err := send(c); err != nil {
+		return "", fmt.Errorf("write: %w", err)
+	}
+	return readResponse(c, timeout)
 }
 
 // readUntilClose reads c to a clean EOF and returns whatever trailing
@@ -112,9 +129,13 @@ func exchange(addr string, timeout time.Duration, send func(net.Conn) error) ([]
 func TestServeRespondsWith204ResponseToHTTPRequest(t *testing.T) {
 	addr := startServer(t)
 
+	// The probe finishes its send after one request; connection
+	// persistence across requests is covered in persistence_test.go.
 	got, err := exchange(addr, testTimeout, func(c net.Conn) error {
-		_, err := io.WriteString(c, "GET /index.html HTTP/1.1\r\nHost: example.test\r\n\r\n")
-		return err
+		if _, err := io.WriteString(c, "GET /index.html HTTP/1.1\r\nHost: example.test\r\n\r\n"); err != nil {
+			return err
+		}
+		return c.(*net.TCPConn).CloseWrite()
 	})
 	if err != nil {
 		t.Fatalf("probe: %v", err)
@@ -174,11 +195,13 @@ func TestServeSendsIdentical204ResponseForAnyInput(t *testing.T) {
 
 func TestServeDrainsClientBytesBeforeResponding(t *testing.T) {
 	addr := startServer(t)
+	c := mustDial(t, addr)
 
 	// Write the request head in chunks with the terminator split across
-	// writes, and never close the write side: the response must still
-	// arrive, and the close must be clean (a reset surfaces as an error).
-	got, err := exchange(addr, testTimeout, func(c net.Conn) error {
+	// writes, and keep the write side open past the response: the
+	// response must still arrive, and the eventual close must be clean
+	// (a reset surfaces as an error).
+	got, err := roundTrip(c, testTimeout, func(c net.Conn) error {
 		for _, chunk := range []string{"POST /probe HTTP/1.1\r\n", "Host: example.test\r\n", "\r", "\n"} {
 			if _, err := io.WriteString(c, chunk); err != nil {
 				return err
@@ -189,8 +212,18 @@ func TestServeDrainsClientBytesBeforeResponding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("probe: %v", err)
 	}
-	if string(got) != want204Response {
+	if got != want204Response {
 		t.Errorf("response = %q, want %q", got, want204Response)
+	}
+	if err := c.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatalf("close write: %v", err)
+	}
+	rest, err := readUntilClose(c, testTimeout)
+	if err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if rest != "" {
+		t.Errorf("trailing bytes = %q, want none", rest)
 	}
 }
 
