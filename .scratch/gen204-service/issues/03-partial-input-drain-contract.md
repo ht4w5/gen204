@@ -4,8 +4,9 @@
 
 **Blocked by:** None
 
-**Status:** needs-triage
+**Status:** resolved
 
 ## Comments
 
 - Surfaced by the spec axis of the code review of `integration/gen204-service` (diff `main...HEAD`). Left unfixed deliberately: the drain end-conditions are binding in the spec's Implementation Decisions and ADR-0001 ("do not 'fix' these"), so changing them is a maintainer decision. The current contract is stated in a lean comment at the `drain` site in `internal/server/server.go`.
+- Maintainer decision (unified-delay grilling session): option (b) — drain and idle waiting get a bounded idle deadline. A probe holding its write side open receives its 204 when the deadline fires (a fixed delay floor for such probes, documented in the amended spec). Implementation is tracked in the unified-delay feature's tickets 01–04 (ADR-0002); this issue is resolved as the decision it asked for.

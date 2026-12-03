@@ -7,5 +7,5 @@ Considered: `net/http` with an empty handler. Rejected — it brings request par
 Consequences worth remembering:
 
 - The response is truly fixed bytes with **no `Date` header**, deviating from RFC 7231's SHOULD. All mainstream clients accept this; don't "fix" it.
-- Connections close per request, so every RTT measurement includes the TCP handshake. This is intentional for probe semantics; don't add keep-alive without revisiting what probes measure.
+- Connections close per request, so every RTT measurement includes the TCP handshake. This is intentional for probe semantics; don't add keep-alive without revisiting what probes measure. *(Revisited in ADR-0002: connections now persist by default, and handshake-inclusive measurement is the probe's choice.)*
 - We must drain the request before responding: closing with unread bytes in the socket buffer makes the kernel RST, and the client can lose the 204.

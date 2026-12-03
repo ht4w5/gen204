@@ -9,8 +9,12 @@ The fixed byte sequence the service sends in reply to every connection it accept
 _Avoid_: reply, page, payload
 
 **RTT probe**:
-A client that measures round-trip time by timing a request against gen204. Since connections are never kept alive, a probe's measurement includes the TCP handshake.
+A client that measures the time of a single request→response roundtrip against gen204. Whether the roundtrip rides on a fresh or a reused connection is the probe's choice, not part of the term.
 _Avoid_: health check, pinger, monitor
+
+**Unified-delay probe**:
+A probe that performs several roundtrips on one connection and measures only the later ones, so its sample excludes connection setup.
+_Avoid_: multi-roundtrip probe, latency probe
 
 **Traffic limit**:
 An optional ceiling, expressed in responses per second, on the aggregate rate at which the service emits 204s across all clients at once.
