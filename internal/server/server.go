@@ -7,8 +7,12 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
+	"os"
+	"time"
 
+	"github.com/ht4w5/gen204/internal/idle"
 	"github.com/ht4w5/gen204/internal/throttle"
 )
 
@@ -27,14 +31,26 @@ var requestTerminator = []byte("\r\n\r\n")
 // before answering anyway.
 const drainCap = 8 << 10
 
+// idleDeadline bounds every wait for client bytes — the first request
+// and between requests — before the connection is closed. Production
+// always uses this constant; tests inject a shorter deadline through
+// the serve seam's context (see package idle).
+const idleDeadline = 10 * time.Second
+
 // Serve accepts connections on l and answers every request on each with
 // one 204 Response. A connection persists across requests while framing
-// stays unambiguous and closes otherwise (ADR-0002). It serves until
-// ctx is cancelled or Accept fails; on cancellation Serve closes l and
-// returns nil. A Throttle carried by ctx throttles the responses (see
-// throttle.InContext).
+// stays unambiguous and closes otherwise (ADR-0002); every wait for
+// client bytes ends at the idle deadline. It serves until ctx is
+// cancelled or Accept fails; on cancellation Serve closes l and returns
+// nil. A Throttle carried by ctx throttles the responses (see
+// throttle.InContext), and an idle deadline carried by ctx overrides
+// the constant (see idle.InContext).
 func Serve(ctx context.Context, l net.Listener) error {
 	th := throttle.FromContext(ctx)
+	idleWait := idleDeadline
+	if d, ok := idle.FromContext(ctx); ok && d > 0 {
+		idleWait = d
+	}
 	served := make(chan struct{})
 	defer close(served)
 	go func() {
@@ -52,24 +68,25 @@ func Serve(ctx context.Context, l net.Listener) error {
 			}
 			return err
 		}
-		go serveConn(c, th)
+		go serveConn(c, th, idleWait)
 	}
 }
 
 // serveConn runs the per-request cycle on c: read one request's bytes —
 // never parsing — write the 204 Response inside the throttle's slot,
 // then hold the connection for the next request or close it. Each
-// request is answered exactly once, in order; a connection whose input
-// ends with no request in flight closes silently, so a 204 Response
-// never exists without a request.
-func serveConn(c net.Conn, th *throttle.Throttle) {
+// request is answered exactly once, in order; every wait for client
+// bytes ends at the idle deadline, where a request in flight gets its
+// 204 and an idle connection closes silently — a 204 Response never
+// exists without a request.
+func serveConn(c net.Conn, th *throttle.Throttle, idleWait time.Duration) {
 	defer c.Close()
 	var carry []byte
 	for answered := false; ; {
-		head, rest, end := readRequest(c, carry)
+		head, rest, end := readRequest(c, carry, idleWait)
 		carry = rest
-		if len(head) == 0 && answered {
-			return // input ended between requests: nothing asked, nothing sent
+		if len(head) == 0 && (end == endIdle || answered) {
+			return // nothing in flight at the idle deadline, or input ended between requests: nothing asked, nothing sent
 		}
 		// The empty first input — the client connects and finishes its
 		// send — is still a probe's request and gets the connection's one
@@ -100,15 +117,20 @@ type requestEnd int
 const (
 	endTerminator requestEnd = iota // the head ended cleanly at the request terminator
 	endInput                        // end of input or the byte cap cut the request short
+	endIdle                         // the idle deadline fired before the request completed
 )
 
 // readRequest accumulates exactly one request's bytes from carry and c —
 // never parsing — until the request terminator, the byte cap, or end of
-// input. It returns the request's bytes, the bytes read past the
-// terminator (the next request's start), and how the request ended.
-func readRequest(c net.Conn, carry []byte) (head, rest []byte, end requestEnd) {
+// input, with the idle deadline bounding the wait. It returns the
+// request's bytes, the bytes read past the terminator (the next
+// request's start), and how the request ended.
+func readRequest(c net.Conn, carry []byte, idleWait time.Duration) (head, rest []byte, end requestEnd) {
 	buf := make([]byte, 1024)
 	acc := carry
+	if err := c.SetReadDeadline(time.Now().Add(idleWait)); err != nil {
+		return acc, nil, endIdle
+	}
 	for {
 		if h, r, ok := splitAtTerminator(acc); ok {
 			return h, r, endTerminator
@@ -119,10 +141,13 @@ func readRequest(c net.Conn, carry []byte) (head, rest []byte, end requestEnd) {
 		n, err := c.Read(buf)
 		acc = append(acc, buf[:n]...)
 		if err != nil {
-			if n == 0 {
-				return acc, nil, endInput
+			if n > 0 {
+				continue // a final read can carry the terminator along with end of input
 			}
-			continue // a final read can carry the terminator along with end of input
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				return acc, nil, endIdle
+			}
+			return acc, nil, endInput
 		}
 	}
 }
