@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ht4w5/gen204/internal/idle"
 	"github.com/ht4w5/gen204/internal/server"
 	"github.com/ht4w5/gen204/internal/throttle"
 )
@@ -24,12 +25,26 @@ const testTimeout = 2 * time.Second
 // when the test ends.
 func startServer(t *testing.T) string {
 	t.Helper()
-	return startServerWithThrottle(t, nil)
+	return startServerWith(t, nil, 0)
 }
 
 // startServerWithThrottle is startServer with the aggregate traffic
 // limit th in effect (nil: no traffic limit).
 func startServerWithThrottle(t *testing.T, th *throttle.Throttle) string {
+	t.Helper()
+	return startServerWith(t, th, 0)
+}
+
+// startServerWithIdleDeadline is startServer with the idle deadline d
+// in effect (0: the production constant).
+func startServerWithIdleDeadline(t *testing.T, d time.Duration) string {
+	t.Helper()
+	return startServerWith(t, nil, d)
+}
+
+// startServerWith is startServer with a traffic limit (nil: none) and
+// an idle deadline (0: the production constant) in effect.
+func startServerWith(t *testing.T, th *throttle.Throttle, d time.Duration) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -37,6 +52,9 @@ func startServerWithThrottle(t *testing.T, th *throttle.Throttle) string {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ctx = throttle.InContext(ctx, th)
+	if d > 0 {
+		ctx = idle.InContext(ctx, d)
+	}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(ctx, l) }()
 	t.Cleanup(func() {
