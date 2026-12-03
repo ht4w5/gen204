@@ -1,6 +1,6 @@
 # Spec: unified-delay support
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
@@ -80,3 +80,8 @@ gen204 keeps a connection open for further roundtrips whenever the request is un
 - Glossary vocabulary applies: the fixed reply is the **204 Response**; consumers are **RTT probes** and **Unified-delay probes**; the ceiling is the **traffic limit** (never "rate limit"); overload behavior is **throttling**, never shedding.
 - This spec details the unified-delay feature; the service-level contract in the gen204-service spec was amended in the same session to match, and implementation is tracked as this feature's tickets 01–04. Where the two overlap, this spec is the detailed source for this feature.
 - Measurement purity remains the point of the service: persistence must never add per-response variability. Every roundtrip does the same server work as every other.
+
+## Comments
+
+- Implemented in full on integration branch `integration/unified-delay` (tickets 01–04 resolved there, one ticket branch each with TDD; code-review fix pass on both axes merged as `85b2e37`). The spec axis found one gap — the Testing Decisions' required throttle-pacing coverage across several roundtrips on one connection — fixed in `9538150`; the standards axis raised one judgement call (duplicated clean-close test tail), also fixed there.
+- Implementation notes recorded where the decisions were made: the idle deadline travels via a small `internal/idle` carrier package mirroring the throttle precedent (keeps `internal/server` exports at `Serve` alone) — see ticket 03's Answer; garbage that happens to contain the request terminator is treated as a head, the necessary consequence of the scan-only rule (one 204 per terminator chunk, pairing never desynchronizes) — see ticket 02's comments.

@@ -31,11 +31,14 @@ func probe(addr string, start time.Time) probeResult {
 	return probeResult{response: string(got), arrived: time.Since(start), err: err}
 }
 
-// sendProbeRequest writes one plain request head, the way an RTT probe
-// does.
+// sendProbeRequest writes one plain request head and finishes its send,
+// the way a one-sample-per-connection RTT probe does: the sample's
+// connection ends after its single roundtrip.
 func sendProbeRequest(c net.Conn) error {
-	_, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
-	return err
+	if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n"); err != nil {
+		return err
+	}
+	return c.(*net.TCPConn).CloseWrite()
 }
 
 // runProbes dials n connections concurrently and returns what each
@@ -261,4 +264,36 @@ func TestTrafficLimitOfZeroIsUnlimited(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTrafficLimitPacesRoundtripsOnOneConnection: the traffic limit
+// counts every emitted 204 Response regardless of connection reuse — a
+// unified-delay probe running several roundtrips on one connection is
+// paced exactly like one-connection-per-sample probes.
+func TestTrafficLimitPacesRoundtripsOnOneConnection(t *testing.T) {
+	const rate = 4.0 // responses per second
+	const roundtrips = 5
+	th, err := throttle.New(rate)
+	if err != nil {
+		t.Fatalf("New(%g): %v", rate, err)
+	}
+	addr := startServerWithThrottle(t, th)
+
+	c := mustDial(t, addr)
+	start := time.Now()
+	results := make([]probeResult, roundtrips)
+	for i := range roundtrips {
+		got, err := roundTrip(c, probeTimeout, sendRequest)
+		results[i] = probeResult{response: got, arrived: time.Since(start), err: err}
+	}
+	checkResponses(t, results)
+
+	// Reused connection or not, the aggregate ceiling stands: N
+	// responses at a limit of R span ~(N-1)/R seconds, one response slot
+	// per 1/R seconds with no burst allowance.
+	checkPacing(t, results, rate, 5)
+	if err := c.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatalf("close write: %v", err)
+	}
+	checkClosedClean(t, c)
 }
