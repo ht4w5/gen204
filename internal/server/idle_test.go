@@ -40,14 +40,8 @@ func TestIdleDeadlineClosesSilentlyWithoutARequestInFlight(t *testing.T) {
 			}
 
 			start := time.Now()
-			rest, err := readUntilClose(c, testTimeout)
+			checkClosedClean(t, c)
 			elapsed := time.Since(start)
-			if err != nil {
-				t.Fatalf("close: %v", err)
-			}
-			if rest != "" {
-				t.Errorf("bytes before close = %q, want none", rest)
-			}
 			// The connection must have stayed open until the idle
 			// deadline, not closed early.
 			if elapsed < idleWait*9/10 {
@@ -98,13 +92,7 @@ func TestIdleDeadlineAnswersAnUnfinishedRequestThenCloses(t *testing.T) {
 			if elapsed < idleWait*9/10 {
 				t.Errorf("responded after %v, want at least %v (0.9 * the idle deadline)", elapsed, idleWait*9/10)
 			}
-			rest, err := readUntilClose(c, testTimeout)
-			if err != nil {
-				t.Fatalf("close: %v", err)
-			}
-			if rest != "" {
-				t.Errorf("trailing bytes = %q, want none", rest)
-			}
+			checkClosedClean(t, c)
 		})
 	}
 }

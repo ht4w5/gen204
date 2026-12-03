@@ -35,13 +35,7 @@ func TestServeKeepsConnectionOpenForSequentialRoundtrips(t *testing.T) {
 	if err := c.(*net.TCPConn).CloseWrite(); err != nil {
 		t.Fatalf("close write: %v", err)
 	}
-	rest, err := readUntilClose(c, testTimeout)
-	if err != nil {
-		t.Fatalf("close: %v", err)
-	}
-	if rest != "" {
-		t.Errorf("trailing bytes after last response = %q, want none", rest)
-	}
+	checkClosedClean(t, c)
 }
 
 // TestServeFallsBackToOneShotOnAmbiguousRequests: anything that makes
@@ -88,13 +82,7 @@ func TestServeFallsBackToOneShotOnAmbiguousRequests(t *testing.T) {
 			if got != want204Response {
 				t.Errorf("response = %q, want %q", got, want204Response)
 			}
-			rest, err := readUntilClose(c, testTimeout)
-			if err != nil {
-				t.Fatalf("close: %v", err)
-			}
-			if rest != "" {
-				t.Errorf("trailing bytes = %q, want none", rest)
-			}
+			checkClosedClean(t, c)
 		})
 	}
 }
@@ -118,13 +106,7 @@ func TestServeRespondsAtTheDrainCapWithoutWaitingForEndOfInput(t *testing.T) {
 	if got != want204Response {
 		t.Errorf("response = %q, want %q", got, want204Response)
 	}
-	rest, err := readUntilClose(c, testTimeout)
-	if err != nil {
-		t.Fatalf("close: %v", err)
-	}
-	if rest != "" {
-		t.Errorf("trailing bytes = %q, want none", rest)
-	}
+	checkClosedClean(t, c)
 }
 
 // TestServeAnswersPipelinedRequestsInOrder: bytes past a request's
@@ -157,13 +139,7 @@ func TestServeAnswersPipelinedRequestsInOrder(t *testing.T) {
 	if second != want204Response {
 		t.Errorf("second response = %q, want %q", second, want204Response)
 	}
-	rest, err := readUntilClose(c, testTimeout)
-	if err != nil {
-		t.Fatalf("close: %v", err)
-	}
-	if rest != "" {
-		t.Errorf("trailing bytes = %q, want none", rest)
-	}
+	checkClosedClean(t, c)
 }
 
 // TestServeNeverAnswersBeyondAOneShotRequest: an ambiguous request ends
@@ -186,11 +162,5 @@ func TestServeNeverAnswersBeyondAOneShotRequest(t *testing.T) {
 	if got != want204Response {
 		t.Errorf("response = %q, want %q", got, want204Response)
 	}
-	rest, err := readUntilClose(c, testTimeout)
-	if err != nil {
-		t.Fatalf("close: %v", err)
-	}
-	if rest != "" {
-		t.Errorf("trailing bytes = %q, want none", rest)
-	}
+	checkClosedClean(t, c)
 }
