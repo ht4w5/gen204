@@ -121,6 +121,20 @@ func readUntilClose(c net.Conn, timeout time.Duration) (string, error) {
 	return string(rest), nil
 }
 
+// checkClosedClean asserts the server closed c cleanly with nothing
+// trailing past the last response: a reset or a timeout surfaces as an
+// error, and any extra byte fails the test.
+func checkClosedClean(t *testing.T, c net.Conn) {
+	t.Helper()
+	rest, err := readUntilClose(c, testTimeout)
+	if err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if rest != "" {
+		t.Errorf("trailing bytes = %q, want none", rest)
+	}
+}
+
 // exchange runs one raw-client round trip: it dials addr, hands the open
 // connection to send for writing, reads exactly one response, then
 // reads to the server's close. It returns the response followed by any
@@ -236,13 +250,7 @@ func TestServeDrainsClientBytesBeforeResponding(t *testing.T) {
 	if err := c.(*net.TCPConn).CloseWrite(); err != nil {
 		t.Fatalf("close write: %v", err)
 	}
-	rest, err := readUntilClose(c, testTimeout)
-	if err != nil {
-		t.Fatalf("close: %v", err)
-	}
-	if rest != "" {
-		t.Errorf("trailing bytes = %q, want none", rest)
-	}
+	checkClosedClean(t, c)
 }
 
 func TestServeAnswersConcurrentConnectionsIdentically(t *testing.T) {

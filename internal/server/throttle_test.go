@@ -265,3 +265,35 @@ func TestTrafficLimitOfZeroIsUnlimited(t *testing.T) {
 		})
 	}
 }
+
+// TestTrafficLimitPacesRoundtripsOnOneConnection: the traffic limit
+// counts every emitted 204 Response regardless of connection reuse — a
+// unified-delay probe running several roundtrips on one connection is
+// paced exactly like one-connection-per-sample probes.
+func TestTrafficLimitPacesRoundtripsOnOneConnection(t *testing.T) {
+	const rate = 4.0 // responses per second
+	const roundtrips = 5
+	th, err := throttle.New(rate)
+	if err != nil {
+		t.Fatalf("New(%g): %v", rate, err)
+	}
+	addr := startServerWithThrottle(t, th)
+
+	c := mustDial(t, addr)
+	start := time.Now()
+	results := make([]probeResult, roundtrips)
+	for i := range roundtrips {
+		got, err := roundTrip(c, probeTimeout, sendRequest)
+		results[i] = probeResult{response: got, arrived: time.Since(start), err: err}
+	}
+	checkResponses(t, results)
+
+	// Reused connection or not, the aggregate ceiling stands: N
+	// responses at a limit of R span ~(N-1)/R seconds, one response slot
+	// per 1/R seconds with no burst allowance.
+	checkPacing(t, results, rate, 5)
+	if err := c.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatalf("close write: %v", err)
+	}
+	checkClosedClean(t, c)
+}
