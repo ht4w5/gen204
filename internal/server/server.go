@@ -11,10 +11,12 @@ import (
 	"github.com/ht4w5/gen204/internal/throttle"
 )
 
-// response204 is the fixed 204 Response: a 204 status line, Connection:
-// close, and an empty line — no Date header (deliberate RFC 7231
-// deviation, ADR-0001). It is sent verbatim on every connection.
-var response204 = []byte("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+// response204 is the fixed 204 Response: a 204 status line and an empty
+// line — no Connection line, no Date header (deliberate RFC 7231
+// deviation, ADR-0001). It is sent verbatim on every connection; when
+// the connection closes, that is never announced in the response
+// (ADR-0002).
+var response204 = []byte("HTTP/1.1 204 No Content\r\n\r\n")
 
 // requestTerminator marks the end of a request head. The stream is never
 // parsed; draining only scans for these bytes.

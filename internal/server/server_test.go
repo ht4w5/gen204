@@ -12,10 +12,11 @@ import (
 	"github.com/ht4w5/gen204/internal/throttle"
 )
 
-// want204Response is the fixed 204 Response defined by ADR-0001: a 204
-// status line, Connection: close, no Date header, and nothing else. It is
-// an independent literal: the tests must not derive it from the server.
-const want204Response = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+// want204Response is the fixed 204 Response defined by ADR-0001 and
+// ADR-0002: a 204 status line and an empty line — no Connection line,
+// no Date header, and nothing else. It is an independent literal: the
+// tests must not derive it from the server.
+const want204Response = "HTTP/1.1 204 No Content\r\n\r\n"
 
 const testTimeout = 2 * time.Second
 
@@ -52,27 +53,60 @@ func startServerWithThrottle(t *testing.T, th *throttle.Throttle) string {
 	return l.Addr().String()
 }
 
+// roundTrip performs one request→response roundtrip on the open raw
+// connection c: it writes the request via send, then reads exactly one
+// response — the 204 Response, whose fixed length is known — without
+// waiting for a close. The connection stays open and reusable for
+// follow-up requests.
+func roundTrip(c net.Conn, timeout time.Duration, send func(net.Conn) error) (string, error) {
+	if err := send(c); err != nil {
+		return "", fmt.Errorf("write: %w", err)
+	}
+	if err := c.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		return "", fmt.Errorf("set read deadline: %w", err)
+	}
+	buf := make([]byte, len(want204Response))
+	if _, err := io.ReadFull(c, buf); err != nil {
+		return "", fmt.Errorf("read response: %w", err)
+	}
+	return string(buf), nil
+}
+
+// readUntilClose reads c to a clean EOF and returns whatever trailing
+// bytes arrived: anything but "" means the server sent something past
+// the response, and a reset or a timeout surfaces as an error.
+func readUntilClose(c net.Conn, timeout time.Duration) (string, error) {
+	if err := c.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		return "", fmt.Errorf("set read deadline: %w", err)
+	}
+	rest, err := io.ReadAll(c)
+	if err != nil {
+		return "", fmt.Errorf("close: %w", err)
+	}
+	return string(rest), nil
+}
+
 // exchange runs one raw-client round trip: it dials addr, hands the open
-// connection to send for writing, then reads until the server closes the
-// connection and returns the bytes. A reset surfaces as an error, as does
-// a response that does not arrive within timeout.
+// connection to send for writing, reads exactly one response, then
+// reads to the server's close. It returns the response followed by any
+// trailing bytes, so comparing all of it against want204Response alone
+// also proves nothing extra was sent and the close was clean (a reset
+// surfaces as an error).
 func exchange(addr string, timeout time.Duration, send func(net.Conn) error) ([]byte, error) {
 	c, err := net.Dial("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("dial: %w", err)
 	}
 	defer c.Close()
-	if err := send(c); err != nil {
-		return nil, fmt.Errorf("write: %w", err)
-	}
-	if err := c.SetReadDeadline(time.Now().Add(timeout)); err != nil {
-		return nil, fmt.Errorf("set read deadline: %w", err)
-	}
-	got, err := io.ReadAll(c)
+	resp, err := roundTrip(c, timeout, send)
 	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
+		return nil, err
 	}
-	return got, nil
+	rest, err := readUntilClose(c, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(resp + rest), nil
 }
 
 func TestServeRespondsWith204ResponseToHTTPRequest(t *testing.T) {
