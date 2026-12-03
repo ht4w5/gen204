@@ -1,7 +1,5 @@
-// Package server answers every request on an accepted connection with
-// one fixed 204 Response. Requests are scanned for framing cues and
-// discarded, never parsed (ADR-0001); a connection persists across
-// unambiguous requests and closes otherwise (ADR-0002).
+// Package server answers every request with one fixed 204 Response. Heads are scanned, never
+// parsed (ADR-0001); connections persist while framing stays unambiguous (ADR-0002).
 package server
 
 import (
@@ -16,35 +14,24 @@ import (
 	"github.com/ht4w5/gen204/internal/throttle"
 )
 
-// response204 is the fixed 204 Response: a 204 status line and an empty
-// line — no Connection line, no Date header (deliberate RFC 7231
-// deviation, ADR-0001). It is sent verbatim on every connection; when
-// the connection closes, that is never announced in the response
-// (ADR-0002).
+// response204 is sent verbatim: no Connection or Date header (deliberate RFC 7231 deviation,
+// ADR-0001), and the close is never announced in the response (ADR-0002).
 var response204 = []byte("HTTP/1.1 204 No Content\r\n\r\n")
 
-// requestTerminator marks the end of a request head. The stream is never
-// parsed; scanning only looks for these bytes.
+// requestTerminator ends a request head; the stream is scanned for it,
+// never parsed.
 var requestTerminator = []byte("\r\n\r\n")
 
-// drainCap bounds how many client bytes are accumulated for one request
-// before answering anyway.
+// drainCap bounds the client bytes accumulated for one request before
+// answering anyway.
 const drainCap = 8 << 10
 
-// idleDeadline bounds every wait for client bytes — the first request
-// and between requests — before the connection is closed. Production
-// always uses this constant; tests inject a shorter deadline through
-// the serve seam's context (see package idle).
+// idleDeadline bounds every wait for client bytes before the connection
+// closes; tests inject a shorter one through the context (see package idle).
 const idleDeadline = 10 * time.Second
 
-// Serve accepts connections on l and answers every request on each with
-// one 204 Response. A connection persists across requests while framing
-// stays unambiguous and closes otherwise (ADR-0002); every wait for
-// client bytes ends at the idle deadline. It serves until ctx is
-// cancelled or Accept fails; on cancellation Serve closes l and returns
-// nil. A Throttle carried by ctx throttles the responses (see
-// throttle.InContext), and an idle deadline carried by ctx overrides
-// the constant (see idle.InContext).
+// Serve answers every request on l with one 204 Response and returns nil when ctx is cancelled.
+// ctx may carry a Throttle and an idle-deadline override (see throttle.InContext, idle.InContext).
 func Serve(ctx context.Context, l net.Listener) error {
 	th := throttle.FromContext(ctx)
 	idleWait := idleDeadline
@@ -72,13 +59,8 @@ func Serve(ctx context.Context, l net.Listener) error {
 	}
 }
 
-// serveConn runs the per-request cycle on c: read one request's bytes —
-// never parsing — write the 204 Response inside the throttle's slot,
-// then hold the connection for the next request or close it. Each
-// request is answered exactly once, in order; every wait for client
-// bytes ends at the idle deadline, where a request in flight gets its
-// 204 and an idle connection closes silently — a 204 Response never
-// exists without a request.
+// serveConn answers c's requests one at a time: read a request's bytes (never parsing), write
+// the 204 Response in a throttle slot, then hold for the next request or close — never without a request.
 func serveConn(c net.Conn, th *throttle.Throttle, idleWait time.Duration) {
 	defer c.Close()
 	var carry []byte
@@ -86,11 +68,10 @@ func serveConn(c net.Conn, th *throttle.Throttle, idleWait time.Duration) {
 		head, rest, end := readRequest(c, carry, idleWait)
 		carry = rest
 		if len(head) == 0 && (end == endIdle || answered) {
-			return // nothing in flight at the idle deadline, or input ended between requests: nothing asked, nothing sent
+			return // nothing asked, nothing sent
 		}
-		// The empty first input — the client connects and finishes its
-		// send — is still a probe's request and gets the connection's one
-		// 204 Response.
+		// The empty first input is still the probe's request and gets the
+		// connection's one 204 Response.
 		if err := respond(c, th); err != nil {
 			return
 		}
@@ -101,9 +82,8 @@ func serveConn(c net.Conn, th *throttle.Throttle, idleWait time.Duration) {
 	}
 }
 
-// respond writes the 204 Response inside the throttle's slot —
-// throttling delays the write, never drops it, and the next slot opens
-// after this emission actually happened.
+// respond writes the 204 Response in a throttle slot: throttling delays
+// the write, never drops it.
 func respond(c net.Conn, th *throttle.Throttle) error {
 	return th.Do(func() error {
 		_, err := c.Write(response204)
@@ -120,11 +100,8 @@ const (
 	endIdle                         // the idle deadline fired before the request completed
 )
 
-// readRequest accumulates exactly one request's bytes from carry and c —
-// never parsing — until the request terminator, the byte cap, or end of
-// input, with the idle deadline bounding the wait. It returns the
-// request's bytes, the bytes read past the terminator (the next
-// request's start), and how the request ended.
+// readRequest accumulates exactly one request's bytes from carry and c (never parsing) until the
+// terminator, the drain cap, or end of input — bounded by the idle deadline — and reports how it ended.
 func readRequest(c net.Conn, carry []byte, idleWait time.Duration) (head, rest []byte, end requestEnd) {
 	buf := make([]byte, 1024)
 	acc := carry
@@ -162,12 +139,8 @@ func splitAtTerminator(acc []byte) (head, rest []byte, ok bool) {
 	return acc[:end], acc[end:], true
 }
 
-// hasIndicators reports whether a request head carries a body indicator
-// (Content-Length, Transfer-Encoding) or asks for a close (Connection:
-// close). The head is never parsed: this is a case-insensitive token
-// scan over the raw bytes, spaces ignored. The scan errs toward
-// ambiguity — a false match only costs persistence (the connection
-// closes after its 204), it can never desynchronize pairing.
+// hasIndicators reports whether a request head carries a body indicator (Content-Length, Transfer-Encoding)
+// or Connection: close. It errs toward ambiguity: a false match costs persistence, never pairing.
 func hasIndicators(head []byte) bool {
 	folded := bytes.ToLower(head)
 	folded = bytes.ReplaceAll(folded, []byte(" "), nil)

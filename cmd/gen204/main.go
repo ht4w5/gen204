@@ -18,8 +18,7 @@ func main() {
 	rate := flag.Float64("rate", 0, "traffic limit in responses per second (0 = unlimited)")
 	flag.Parse()
 
-	// Misconfiguration fails fast: a missing -listen or a bad -rate
-	// exits before anything is bound.
+	// Validated before binding, so misconfiguration fails before a listen attempt.
 	if *listen == "" {
 		fmt.Fprintln(os.Stderr, "gen204: -listen is required (host:port)")
 		os.Exit(1)

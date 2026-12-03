@@ -13,11 +13,8 @@ func sendRequest(c net.Conn) error {
 	return err
 }
 
-// TestServeKeepsConnectionOpenForSequentialRoundtrips: a unified-delay
-// probe runs several request→response roundtrips on one connection —
-// each answered with the same fixed 204 Response, so its later samples
-// exclude the TCP handshake and see identical server work. Ending the
-// send ends the connection with no phantom 204 and a clean close.
+// Several roundtrips on one connection each get the same fixed 204
+// Response; ending the send closes cleanly with no phantom 204.
 func TestServeKeepsConnectionOpenForSequentialRoundtrips(t *testing.T) {
 	addr := startServer(t)
 	c := mustDial(t, addr)
@@ -38,12 +35,8 @@ func TestServeKeepsConnectionOpenForSequentialRoundtrips(t *testing.T) {
 	checkClosedClean(t, c)
 }
 
-// TestServeFallsBackToOneShotOnAmbiguousRequests: anything that makes
-// request/response pairing ambiguous — a body indicator or an explicit
-// close — gets its 204 Response followed by a clean close even though
-// the client keeps its write side open. Garbage and partial input
-// (ended by the client's own send) are covered by the input-variation
-// test; the drain cap has its own test.
+// Anything that makes request/response pairing ambiguous — a body indicator or an explicit
+// close — gets its one 204 Response and a clean close despite an open write side.
 func TestServeFallsBackToOneShotOnAmbiguousRequests(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -87,11 +80,8 @@ func TestServeFallsBackToOneShotOnAmbiguousRequests(t *testing.T) {
 	}
 }
 
-// TestServeRespondsAtTheDrainCapWithoutWaitingForEndOfInput:
-// terminator-free input that fills the drain cap gets its 204 Response
-// and a clean close without the client ending its send. The 8 KiB below
-// is the server's drain cap: it must be sent in full for the cap to
-// fire before any end of input.
+// Terminator-free input that fills the drain cap gets its 204 Response and a clean close
+// without the client ending its send; the 8 KiB below is the server's drain cap.
 func TestServeRespondsAtTheDrainCapWithoutWaitingForEndOfInput(t *testing.T) {
 	addr := startServer(t)
 	c := mustDial(t, addr)
@@ -109,13 +99,8 @@ func TestServeRespondsAtTheDrainCapWithoutWaitingForEndOfInput(t *testing.T) {
 	checkClosedClean(t, c)
 }
 
-// TestServeAnswersPipelinedRequestsInOrder: bytes past a request's
-// terminator are the next request. A burst of two clean heads (the
-// second requesting a close) gets one 204 Response per request, in
-// order — the responses are one fixed byte sequence, so "in order"
-// means exactly two responses arrive before the close — and the close
-// honored at the end. The client holds its write side open throughout,
-// so every close below is the server's.
+// Bytes past a request's terminator are the next request; "in order"
+// means exactly two responses arrive before the close is honored at the end.
 func TestServeAnswersPipelinedRequestsInOrder(t *testing.T) {
 	addr := startServer(t)
 	c := mustDial(t, addr)
@@ -142,10 +127,8 @@ func TestServeAnswersPipelinedRequestsInOrder(t *testing.T) {
 	checkClosedClean(t, c)
 }
 
-// TestServeNeverAnswersBeyondAOneShotRequest: an ambiguous request ends
-// the connection after its one 204 Response, so bytes pipelined behind
-// it never extract a second response — no phantom 204s at the traffic
-// limit's expense, and no desynchronized pairing.
+// An ambiguous request ends the connection after its one 204 Response,
+// so bytes pipelined behind it never extract a second response.
 func TestServeNeverAnswersBeyondAOneShotRequest(t *testing.T) {
 	addr := startServer(t)
 	c := mustDial(t, addr)

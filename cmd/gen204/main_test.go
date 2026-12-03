@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-// buildBinary compiles the gen204 binary into a temp dir and returns its
-// path.
 func buildBinary(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "gen204")
@@ -21,9 +19,8 @@ func buildBinary(t *testing.T) string {
 	return bin
 }
 
-// runGenFails runs the binary with args and returns its stderr. The run
-// must exit non-zero — a spawn failure is not an exit and fails the
-// test.
+// runGenFails runs the binary with args and returns its stderr. A spawn
+// failure is not an exit and fails the test.
 func runGenFails(t *testing.T, bin string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command(bin, args...)
@@ -40,13 +37,8 @@ func runGenFails(t *testing.T, bin string, args ...string) string {
 	return stderr.String()
 }
 
-// TestInvalidRateExitsBeforeListening starts the service with a traffic
-// limit that cannot be honored — negative or not-a-number — on an
-// address that is already bound: the misconfiguration must surface
-// before any listen attempt. Had the service validated after listening,
-// the failure would be "address already in use" instead. The assertions
-// are wording-free: non-zero exit, an error naming the offending value,
-// and no listen error.
+// The bad traffic limit must surface before any listen attempt: validated
+// later, the occupied address would yield "address already in use" instead.
 func TestInvalidRateExitsBeforeListening(t *testing.T) {
 	bin := buildBinary(t)
 
@@ -69,9 +61,8 @@ func TestInvalidRateExitsBeforeListening(t *testing.T) {
 	}
 }
 
-// TestMissingListenExitsBeforeListening: -listen has no default — the
-// service listens on the given address and nothing else — so a run
-// without it must fail fast with an error naming the missing flag.
+// -listen has no default: a run without it must fail fast with an error
+// naming the missing flag.
 func TestMissingListenExitsBeforeListening(t *testing.T) {
 	bin := buildBinary(t)
 
